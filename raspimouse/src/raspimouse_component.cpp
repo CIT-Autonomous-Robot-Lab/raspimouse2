@@ -48,6 +48,7 @@ constexpr auto INIT_MOTOR_POWER_PARAM = "initial_motor_power";
 constexpr auto ODOM_FRAME_ID_PARAM = "odom_frame_id";
 constexpr auto ODOM_CHILD_FRAME_ID_PARAM = "odom_child_frame_id";
 constexpr auto ODOM_FRAME_PREFIX_PARAM = "odom_frame_prefix";
+constexpr auto ODOM_STRAIGHT_ONLY_PARAM = "odom_straight_only";
 
 constexpr auto DEVFILE_COUNTER_L = "/dev/rtcounter_l1";
 constexpr auto DEVFILE_COUNTER_R = "/dev/rtcounter_r1";
@@ -64,6 +65,7 @@ Raspimouse::Raspimouse(const rclcpp::NodeOptions & options)
   linear_velocity_(0),
   angular_velocity_(0),
   odom_theta_(0),
+  odom_straight_only_(true),
   use_pulse_counters_(false),
   last_pulse_count_left_(0),
   last_pulse_count_right_(0)
@@ -92,6 +94,8 @@ CallbackReturn Raspimouse::on_configure(const rclcpp_lifecycle::State &)
   auto odom_child_frame_id = get_parameter(ODOM_CHILD_FRAME_ID_PARAM).get_value<std::string>();
   declare_parameter(ODOM_FRAME_PREFIX_PARAM, "");
   auto odom_frame_prefix = get_parameter(ODOM_FRAME_PREFIX_PARAM).get_value<std::string>();
+  declare_parameter(ODOM_STRAIGHT_ONLY_PARAM, true);
+  odom_straight_only_ = get_parameter(ODOM_STRAIGHT_ONLY_PARAM).get_value<bool>();
   if (!odom_frame_prefix.empty()) {
     odom_frame_id = odom_frame_prefix + "/" + odom_frame_id;
     odom_child_frame_id = odom_frame_prefix + "/" + odom_child_frame_id;
@@ -351,6 +355,11 @@ void Raspimouse::publish_odometry()
     );
   }
 
+  if (odom_straight_only_) {
+    odom_theta_ = 0.0;
+    odom_.pose.pose.position.y = 0.0;
+  }
+
   tf2::Quaternion odom_q;
   odom_q.setRPY(0, 0, odom_theta_);
   odom_.pose.pose.orientation.x = odom_q.x();
@@ -358,7 +367,7 @@ void Raspimouse::publish_odometry()
   odom_.pose.pose.orientation.z = odom_q.z();
   odom_.pose.pose.orientation.w = odom_q.w();
   odom_.twist.twist.linear.x = linear_velocity_;
-  odom_.twist.twist.angular.z = angular_velocity_;
+  odom_.twist.twist.angular.z = odom_straight_only_ ? 0.0 : angular_velocity_;
   odom_.header.stamp = ros_clock_.now();
   odom_pub_->publish(odom_);
 
@@ -580,9 +589,13 @@ void Raspimouse::calculate_odometry_from_pulse_counts(double & x, double & y, do
     get_logger(), "Left dist: %f\tRight dist: %f\tAverage: %f",
     left_distance, right_distance, average_distance);
 
-  theta += atan2(right_distance - left_distance, WHEEL_TREAD);
-  x += average_distance * cos(theta);
-  y += average_distance * sin(theta);
+  const double delta_theta = atan2(right_distance - left_distance, WHEEL_TREAD);
+  OdometryState odom_state{x, y, theta};
+  apply_odometry_increment(
+    average_distance, delta_theta, odom_straight_only_, odom_state);
+  x = odom_state.x;
+  y = odom_state.y;
+  theta = odom_state.theta;
 
   RCLCPP_DEBUG(get_logger(), "Counter: x: %f\ty: %f\ttheta: %f", x, y, theta);
 }
@@ -593,9 +606,15 @@ void Raspimouse::estimate_odometry(double & x, double & y, double & theta)
   last_odom_time_ = now();
   auto dt = last_odom_time_ - old_last_odom_time;
 
-  x += linear_velocity_ * cos(theta) * dt.nanoseconds() / 1e9;
-  y += linear_velocity_ * sin(theta) * dt.nanoseconds() / 1e9;
-  theta += angular_velocity_ * dt.nanoseconds() / 1e9;
+  const double dt_sec = static_cast<double>(dt.nanoseconds()) / 1e9;
+  const double distance = linear_velocity_ * dt_sec;
+  const double delta_theta = angular_velocity_ * dt_sec;
+  OdometryState odom_state{x, y, theta};
+  apply_odometry_increment(
+    distance, delta_theta, odom_straight_only_, odom_state);
+  x = odom_state.x;
+  y = odom_state.y;
+  theta = odom_state.theta;
 }
 
 }  // namespace raspimouse

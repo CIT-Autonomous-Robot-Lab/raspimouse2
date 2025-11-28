@@ -69,6 +69,7 @@ extern "C" {
 #include <raspimouse_msgs/msg/leds.hpp>
 #include <raspimouse_msgs/msg/switches.hpp>
 #include <raspimouse_msgs/msg/light_sensors.hpp>
+#include <raspimouse/odometry_utils.hpp>
 
 
 namespace raspimouse
@@ -93,6 +94,7 @@ private:
   double linear_velocity_;
   double angular_velocity_;
   double odom_theta_;
+  bool odom_straight_only_;
   bool use_pulse_counters_;
   int last_pulse_count_left_;
   int last_pulse_count_right_;
